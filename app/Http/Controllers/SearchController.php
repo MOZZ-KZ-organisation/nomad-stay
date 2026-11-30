@@ -81,7 +81,7 @@ class SearchController extends Controller
                         (
                             SELECT COUNT(*) FROM bookings
                             WHERE bookings.room_id = rooms.id
-                            AND bookings.status = 'confirmed'
+                            AND bookings.status IN ('booked', 'checked_in')
                             AND bookings.end_date > ?
                             AND bookings.start_date < ?
                         ) < rooms.stock
