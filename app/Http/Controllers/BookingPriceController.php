@@ -7,6 +7,7 @@ use App\Models\Booking;
 use App\Models\Room;
 use App\Models\Service;
 use App\Services\BookingPriceCalculator;
+use App\Services\RoomAvailability;
 use Illuminate\Support\Collection;
 
 class BookingPriceController extends Controller
@@ -22,16 +23,6 @@ class BookingPriceController extends Controller
     {
         $room = Room::with('hotel')->findOrFail($request->room_id);
 
-        $query = Booking::where('room_id', $room->id)
-            ->whereIn('status', ['booked', 'checked_in'])
-            ->where('end_date', '>', $request->start_date)
-            ->where('start_date', '<', $request->end_date);
-        if ($request->filled('booking_id')) {
-            $query->where('id', '!=', $request->booking_id);
-        }
-        $bookedCount = $query->count();
-        $available = $bookedCount < $room->stock;
-
         // Собственная бронь гостя (при изменении дат): уже посчитанные ночи сохраняют
         // свою цену, а услуги брони входят в итог — как и при сохранении новых дат.
         $existing = null;
@@ -41,6 +32,8 @@ class BookingPriceController extends Controller
                 $existing = $candidate;
             }
         }
+
+        $available = RoomAvailability::conflict($room, $request->start_date, $request->end_date, $existing) === null;
 
         // Плановые дата+время заезда/выезда — время по умолчанию берём
         // стандартное для отеля, если фронт не передал arrival_time/departure_time.

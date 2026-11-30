@@ -78,6 +78,10 @@ class Room extends Model
         if (!$start || !$end) {
             return $this->stock;
         }
+        // Уборка или ремонт закрывают номер целиком.
+        if (RoomPeriod::where('room_id', $this->id)->blocking(substr($start, 0, 10), substr($end, 0, 10))->exists()) {
+            return 0;
+        }
         $bookedCount = Booking::where('room_id', $this->id)
             // ->where('status', 'confirmed')
             ->where('end_date', '>', $start)

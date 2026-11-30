@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Booking;
 use App\Models\BookingRoomSegment;
 use App\Models\Room;
+use App\Models\RoomPeriod;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 
@@ -77,6 +78,13 @@ class AdminRoomTransferController extends Controller
             ->exists();
         if ($occupied) {
             return response()->json(['message' => 'Номер уже занят на это время'], 422);
+        }
+
+        // Уборка/ремонт в любую из оставшихся ночей проживания.
+        $from = $moment->toDateString();
+        $to = max($booking->end_date->toDateString(), $moment->copy()->addDay()->toDateString());
+        if (RoomPeriod::where('room_id', $newRoom->id)->blocking($from, $to)->exists()) {
+            return response()->json(['message' => 'В номере запланированы уборка или ремонт'], 422);
         }
 
         // Закрываем текущий активный сегмент (если история уже велась),

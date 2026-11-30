@@ -8,6 +8,7 @@ use App\Models\Payment;
 use App\Models\Room;
 use App\Models\RoomPeriod;
 use App\Services\BookingPriceCalculator;
+use App\Services\RoomAvailability;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -70,6 +71,9 @@ class AdminBookingController extends Controller
         $data['email'] = $this->blankToNull($data['email'] ?? null);
         $data['phone'] = $this->blankToNull($data['phone'] ?? null);
 
+        // Колонка bookings.country не nullable, а поле необязательное
+        $data['country'] = $data['country'] ?? '';
+
         // Если выбран существующий гость — подтягиваем его данные
         if (!empty($data['user_id'])) {
             $guest = \App\Models\User::findOrFail($data['user_id']);
@@ -85,14 +89,9 @@ class AdminBookingController extends Controller
         if ($user->isHotelManager()) {
             $this->authorizeHotel($user, $room->hotel_id);
         }
-        // Проверка доступности
-        $bookedCount = Booking::where('room_id', $room->id)
-            ->whereIn('status', ['booked', 'checked_in'])
-            ->where('end_date', '>', $data['start_date'])
-            ->where('start_date', '<', $data['end_date'])
-            ->count();
-        if ($bookedCount >= $room->stock) {
-            return response()->json(['message' => 'Номер недоступен на выбранные даты'], 422);
+        // Проверка доступности: брони и периоды уборки/ремонта
+        if ($conflict = RoomAvailability::conflict($room, $data['start_date'], $data['end_date'])) {
+            return response()->json(['message' => RoomAvailability::message($conflict)], 422);
         }
 
         [$plannedCheckIn, $plannedCheckOut] = $calculator->plannedMoments(
@@ -193,6 +192,24 @@ class AdminBookingController extends Controller
 
         $booking->fill($data);
 
+        // Занятость проверяем при смене дат и при возврате брони в активный статус.
+        $active = ['booked', 'checked_in'];
+        $datesChanged = $booking->isDirty(['start_date', 'end_date']);
+        if ($datesChanged && $booking->end_date->lte($booking->start_date)) {
+            throw ValidationException::withMessages([
+                'end_date' => ['Дата выезда должна быть позже даты заезда'],
+            ]);
+        }
+        if (
+            in_array($booking->status, $active, true)
+            && ($datesChanged || !in_array($booking->getRawOriginal('status'), $active, true))
+        ) {
+            $conflict = RoomAvailability::conflict($booking->room, $booking->start_date, $booking->end_date, $booking);
+            if ($conflict) {
+                return response()->json(['message' => RoomAvailability::message($conflict)], 422);
+            }
+        }
+
         if ($recalcDates) {
             [$plannedCheckIn, $plannedCheckOut] = $calculator->plannedMoments(
                 $booking->room,
@@ -265,12 +282,7 @@ class AdminBookingController extends Controller
             $this->authorizeHotel($request->user(), $booking->hotel_id);
         }
 
-        $bookedCount = Booking::where('room_id', $room->id)
-            ->whereIn('status', ['booked', 'checked_in'])
-            ->where('end_date', '>', $data['start_date'])
-            ->where('start_date', '<', $data['end_date'])
-            ->when($booking, fn ($q) => $q->where('id', '!=', $booking->id))
-            ->count();
+        $available = RoomAvailability::conflict($room, $data['start_date'], $data['end_date'], $booking) === null;
 
         [$plannedCheckIn, $plannedCheckOut] = $calculator->plannedMoments(
             $room,
@@ -291,7 +303,7 @@ class AdminBookingController extends Controller
         );
 
         return response()->json(array_merge(
-            ['available' => $bookedCount < $room->stock],
+            ['available' => $available],
             $calculator->previewPayload($room, $breakdown),
             [
                 'planned_check_in_at'  => $plannedCheckIn->format('Y-m-d H:i'),

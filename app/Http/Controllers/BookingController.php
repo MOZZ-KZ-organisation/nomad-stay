@@ -13,6 +13,7 @@ use App\Models\Notification;
 use App\Models\Room;
 use App\Models\Service;
 use App\Services\BookingPriceCalculator;
+use App\Services\RoomAvailability;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -23,13 +24,12 @@ class BookingController extends Controller
     {
         $data = $request->validated();
         $room = Room::findOrFail($data['room_id']);
-        $bookedCount = Booking::where('room_id', $room->id)
-            ->whereIn('status', ['booked', 'checked_in'])
-            ->where('end_date', '>', $data['start_date'])
-            ->where('start_date', '<', $data['end_date'])
-            ->count();
-        if ($bookedCount >= $room->stock) {
-            return response()->json(['message' => 'No rooms left for selected dates'], 422);
+        if ($conflict = RoomAvailability::conflict($room, $data['start_date'], $data['end_date'])) {
+            return response()->json([
+                'message' => $conflict === RoomAvailability::PERIOD
+                    ? RoomAvailability::message($conflict)
+                    : 'No rooms left for selected dates',
+            ], 422);
         }
         $servicesInput = $data['services'] ?? [];
         $departureTime = $data['departure_time'] ?? null;
@@ -173,16 +173,8 @@ class BookingController extends Controller
         $startDate = $request->start_date;
         $endDate   = $request->end_date;
         $room = $booking->room;
-        $bookedCount = Booking::where('room_id', $room->id)
-            ->whereIn('status', ['booked', 'checked_in'])
-            ->where('id', '!=', $booking->id)
-            ->where('end_date', '>', $startDate)
-            ->where('start_date', '<', $endDate)
-            ->count();
-        if ($bookedCount >= $room->stock) {
-            return response()->json([
-                'message' => 'Номер недоступен на выбранные даты'
-            ], 422);
+        if ($conflict = RoomAvailability::conflict($room, $startDate, $endDate, $booking)) {
+            return response()->json(['message' => RoomAvailability::message($conflict)], 422);
         }
         [$plannedCheckIn, $plannedCheckOut] = $calculator->plannedMoments(
             $room,

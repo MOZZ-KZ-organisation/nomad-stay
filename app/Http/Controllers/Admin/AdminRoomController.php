@@ -3,9 +3,9 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
-use App\Models\Booking;
 use App\Models\Hotel;
 use App\Models\Room;
+use App\Services\RoomAvailability;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -238,7 +238,7 @@ class AdminRoomController extends Controller
             ->where('hotel_id', $hotelId)
             ->when($request->filled('category_id'), fn ($q) => $q->inCategory($request->category_id))
             ->get();
-        $occupied = Booking::occupiedCounts($rooms->pluck('id')->all(), $data['start_date'], $data['end_date']);
+        $freeUnits = RoomAvailability::freeUnits($rooms, $data['start_date'], $data['end_date']);
 
         $free = $rooms
             ->map(fn (Room $r) => [
@@ -248,7 +248,7 @@ class AdminRoomController extends Controller
                 'capacity'        => $r->capacity,
                 'beds'            => $r->beds,
                 'stock'           => $r->stock,
-                'available_count' => max(0, $r->stock - ($occupied[$r->id] ?? 0)),
+                'available_count' => $freeUnits[$r->id],
                 'category_id'     => $r->category_id,
                 'category'        => $r->category ? ['id' => $r->category->id, 'title' => $r->category->title] : null,
             ])

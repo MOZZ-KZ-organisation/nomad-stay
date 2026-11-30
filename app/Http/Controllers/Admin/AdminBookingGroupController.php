@@ -10,6 +10,7 @@ use App\Models\Room;
 use App\Models\User;
 use App\Services\BookingPriceCalculator;
 use App\Services\MoneySplit;
+use App\Services\RoomAvailability;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -357,12 +358,12 @@ class AdminBookingGroupController extends Controller
     protected function unavailableRooms(Collection $rooms, array $items, string $start, string $end): array
     {
         $requested = array_count_values(array_column($items, 'room_id'));
-        $occupied = Booking::occupiedCounts($rooms->keys()->all(), $start, $end);
+        $freeUnits = RoomAvailability::freeUnits($rooms->values(), $start, $end);
 
         $result = [];
         foreach ($requested as $roomId => $count) {
             $room = $rooms[$roomId];
-            $free = max(0, $room->stock - ($occupied[$roomId] ?? 0));
+            $free = $freeUnits[$room->id];
             if ($count > $free) {
                 $result[$roomId] = [
                     'room_id' => $room->id,
