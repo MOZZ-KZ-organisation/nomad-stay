@@ -14,9 +14,16 @@ class Hotel extends Model
         'latitude','longitude','stars','is_active','min_price', 'cancellation_fee',
         'type', 'email', 'phone',
         'standard_check_in_time', 'standard_check_out_time',
+        'tax_enabled', 'tax_rate',
     ];
     protected $appends = ['location'];
-    protected $casts = ['is_active' => 'boolean'];
+    protected $casts = ['is_active' => 'boolean', 'tax_enabled' => 'boolean', 'tax_rate' => 'float'];
+
+    /** Доля налога от стоимости проживания (0.12 = 12%); 0, если налог выключен. */
+    public function effectiveTaxRate(): float
+    {
+        return $this->tax_enabled ? (float) $this->tax_rate / 100 : 0.0;
+    }
 
     public function manager()
     {

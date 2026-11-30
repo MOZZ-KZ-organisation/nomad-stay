@@ -145,6 +145,7 @@ class BookingController extends Controller
             return response()->json(['message' => 'Нельзя отменить начавшееся бронирование'], 422);
         }
         $booking->update(['status' => 'cancelled']);
+        $booking->group()->first()?->syncPaidFlags();
         $notification = Notification::create([
             'type' => 'booking_cancelled',
             'title' => 'Отменена бронь',
@@ -200,6 +201,7 @@ class BookingController extends Controller
         ]);
         $calculator->applyToBooking($booking, $breakdown, $plannedCheckIn, $plannedCheckOut);
         $booking->save();
+        $booking->group()->first()?->syncPaidFlags();
         $notification = Notification::create([
             'type' => 'booking_dates_updated',
             'title' => 'Даты брони изменены',

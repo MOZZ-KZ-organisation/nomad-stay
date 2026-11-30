@@ -3,11 +3,13 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\Booking;
 use App\Models\Hotel;
 use App\Models\Room;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 class AdminRoomController extends Controller
 {
@@ -19,12 +21,16 @@ class AdminRoomController extends Controller
     {
         $user = $request->user();
 
-        $query = Room::with(['hotel:id,title', 'images'])->withCount('bookings');
+        $query = Room::with(['hotel:id,title', 'category:id,title', 'images'])->withCount('bookings');
 
         if ($user->isHotelManager()) {
             $query->where('hotel_id', $user->managedHotel?->id);
         } elseif ($request->filled('hotel_id')) {
             $query->where('hotel_id', $request->hotel_id);
+        }
+
+        if ($request->filled('category_id')) {
+            $query->inCategory($request->category_id);
         }
 
         $rooms = $query->paginate($request->get('per_page', 20));
@@ -73,6 +79,7 @@ class AdminRoomController extends Controller
             'price'       => 'required|integer|min:0',
             'stock'       => 'required|integer|min:1',
         ]);
+        $data += $this->validateCategory($request, (int) $data['hotel_id']);
 
         if ($user->isHotelManager() && $user->managedHotel?->id !== (int) $data['hotel_id']) {
             abort(403);
@@ -111,6 +118,7 @@ class AdminRoomController extends Controller
             'price'       => 'sometimes|integer|min:0',
             'stock'       => 'sometimes|integer|min:1',
         ]);
+        $data += $this->validateCategory($request, $room->hotel_id);
 
         $room->update($data);
 
@@ -200,6 +208,57 @@ class AdminRoomController extends Controller
 
     // -------------------------------------------------------------------------
 
+    /** category_id необязателен; категория должна быть того же отеля. */
+    protected function validateCategory(Request $request, int $hotelId): array
+    {
+        return $request->validate([
+            'category_id' => [
+                'sometimes', 'nullable', 'integer',
+                Rule::exists('room_categories', 'id')->where('hotel_id', $hotelId),
+            ],
+        ]);
+    }
+
+    /**
+     * GET /admin-api/rooms/available?start_date&end_date&category_id=
+     * Номера со свободными местами на даты — для выбора в групповой брони.
+     */
+    public function available(Request $request)
+    {
+        $user = $request->user();
+        $data = $request->validate([
+            'start_date'  => 'required|date',
+            'end_date'    => 'required|date|after:start_date',
+            'hotel_id'    => [Rule::requiredIf(fn () => !$user->isHotelManager()), 'integer'],
+            'category_id' => 'nullable',
+        ]);
+        $hotelId = $user->isHotelManager() ? ($user->managedHotel?->id ?? 0) : (int) $data['hotel_id'];
+
+        $rooms = Room::with(['category:id,title,sort'])
+            ->where('hotel_id', $hotelId)
+            ->when($request->filled('category_id'), fn ($q) => $q->inCategory($request->category_id))
+            ->get();
+        $occupied = Booking::occupiedCounts($rooms->pluck('id')->all(), $data['start_date'], $data['end_date']);
+
+        $free = $rooms
+            ->map(fn (Room $r) => [
+                'id'              => $r->id,
+                'title'           => $r->title,
+                'price'           => $r->price,
+                'capacity'        => $r->capacity,
+                'beds'            => $r->beds,
+                'stock'           => $r->stock,
+                'available_count' => max(0, $r->stock - ($occupied[$r->id] ?? 0)),
+                'category_id'     => $r->category_id,
+                'category'        => $r->category ? ['id' => $r->category->id, 'title' => $r->category->title] : null,
+            ])
+            ->filter(fn ($r) => $r['available_count'] > 0)
+            ->sortBy('title', SORT_NATURAL | SORT_FLAG_CASE)
+            ->values();
+
+        return response()->json(['data' => $free]);
+    }
+
     protected function formatRoom(Room $r, bool $full = false): array
     {
         return [
@@ -207,6 +266,8 @@ class AdminRoomController extends Controller
             'hotel_id'    => $r->hotel_id,
             'hotel'       => $r->hotel ? ['id' => $r->hotel->id, 'title' => $r->hotel->title] : null,
             'title'       => $r->title,
+            'category_id' => $r->category_id,
+            'category'    => $r->category ? ['id' => $r->category->id, 'title' => $r->category->title] : null,
             'slug'        => $r->slug,
             'description' => $full ? $r->description : null,
             'capacity'    => $r->capacity,

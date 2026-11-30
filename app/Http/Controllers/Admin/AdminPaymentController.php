@@ -37,6 +37,13 @@ class AdminPaymentController extends Controller
         $booking = Booking::findOrFail($bookingId);
         $this->authorizeHotel($request->user(), $booking->hotel_id);
 
+        if ($booking->usesGroupAccount()) {
+            return response()->json([
+                'message' => 'У группы общий счёт: внесите платёж на группу',
+                'group_id' => $booking->group_id,
+            ], 422);
+        }
+
         $data = $request->validate([
             'amount' => 'required|numeric|min:0.01',
             'method' => 'required|in:cash,card,transfer,online,other',

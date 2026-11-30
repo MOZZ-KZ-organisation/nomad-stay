@@ -9,11 +9,19 @@ use TCG\Voyager\Facades\Voyager;
 class Room extends Model
 {
     use HandlesImages;
-    protected $fillable = ['hotel_id','title','slug','description','capacity','beds','bathrooms','price','stock'];
+    protected $fillable = ['hotel_id','title','slug','description','capacity','beds','bathrooms','price','stock','category_id'];
 
     public function hotel(){ return $this->belongsTo(Hotel::class); }
+    public function category(){ return $this->belongsTo(RoomCategory::class, 'category_id'); }
     public function images(){ return $this->hasMany(RoomImage::class); }
     public function periodRates(){ return $this->belongsToMany(PeriodRate::class, 'period_rate_room'); }
+    /** Фильтр по категории: id или 'none' — номера без категории. */
+    public function scopeInCategory($query, $categoryId)
+    {
+        return $categoryId === 'none'
+            ? $query->whereNull('rooms.category_id')
+            : $query->where('rooms.category_id', (int) $categoryId);
+    }
     public function scopeFilterByHotel($query)
     {
         if (request()->has('hotel_id')) {
