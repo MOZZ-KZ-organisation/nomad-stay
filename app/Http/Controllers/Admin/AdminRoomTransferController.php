@@ -6,7 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\Booking;
 use App\Models\BookingRoomSegment;
 use App\Models\Room;
-use App\Models\RoomPeriod;
+use App\Services\NightlyPricing;
+use App\Services\RoomAvailability;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 
@@ -67,24 +68,19 @@ class AdminRoomTransferController extends Controller
             return response()->json(['message' => 'Номер принадлежит другому отелю'], 422);
         }
 
-        $moment = $data['check_in_at'] ? Carbon::parse($data['check_in_at']) : now();
+        $moment = !empty($data['check_in_at']) ? Carbon::parse($data['check_in_at']) : now();
 
-        // Проверка занятости нового номера на момент переселения.
-        $occupied = Booking::where('room_id', $newRoom->id)
-            ->where('id', '!=', $booking->id)
-            ->whereIn('status', ['booked', 'checked_in'])
-            ->where('start_date', '<=', $moment->toDateString())
-            ->where('end_date', '>', $moment->toDateString())
-            ->exists();
-        if ($occupied) {
-            return response()->json(['message' => 'Номер уже занят на это время'], 422);
-        }
-
-        // Уборка/ремонт в любую из оставшихся ночей проживания.
-        $from = $moment->toDateString();
-        $to = max($booking->end_date->toDateString(), $moment->copy()->addDay()->toDateString());
-        if (RoomPeriod::where('room_id', $newRoom->id)->blocking($from, $to)->exists()) {
-            return response()->json(['message' => 'В номере запланированы уборка или ремонт'], 422);
+        // Новый номер должен быть свободен на весь оставшийся срок: от переезда
+        // (но не раньше заезда) до выезда, минимум одну ночь. Учитываются брони
+        // с учётом stock и периоды уборки/ремонта.
+        $from = max($moment->toDateString(), $booking->start_date->toDateString());
+        $to = max($booking->end_date->toDateString(), NightlyPricing::addDays($from, 1));
+        if ($conflict = RoomAvailability::conflict($newRoom, $from, $to, $booking)) {
+            return response()->json([
+                'message' => $conflict === RoomAvailability::PERIOD
+                    ? 'В номере запланированы уборка или ремонт'
+                    : 'Номер занят на оставшиеся даты проживания',
+            ], 422);
         }
 
         // Закрываем текущий активный сегмент (если история уже велась),
