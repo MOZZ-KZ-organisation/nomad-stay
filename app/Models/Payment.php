@@ -8,6 +8,7 @@ class Payment extends Model
 {
     protected $fillable = [
         'booking_id',
+        'booking_group_id',
         'amount',
         'method',
         'paid_at',

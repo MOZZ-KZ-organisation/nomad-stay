@@ -71,7 +71,8 @@ class BookingPriceCalculator
             ? $services->sum(fn ($s) => ($s['price'] ?? 0) * ($s['quantity'] ?? 1))
             : 0;
 
-        $taxRate = (float) config('booking.tax_rate');
+        // Налог включается настройкой отеля (по умолчанию выключен).
+        $taxRate = $hotel?->effectiveTaxRate() ?? 0.0;
         $tax = round($accommodation * $taxRate);
 
         $subtotal = $accommodation + $earlyCheckIn + $lateCheckOut + $servicesTotal;

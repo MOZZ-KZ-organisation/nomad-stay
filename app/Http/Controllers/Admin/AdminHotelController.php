@@ -42,6 +42,8 @@ class AdminHotelController extends Controller
             'amenity_ids.*'    => 'exists:amenities,id',
             'standard_check_in_time'  => 'sometimes|date_format:H:i',
             'standard_check_out_time' => 'sometimes|date_format:H:i',
+            'tax_enabled' => 'sometimes|boolean',
+            'tax_rate'    => 'sometimes|numeric|min:0|max:100',
         ]);
         $hotel->update(array_diff_key($data, ['amenity_ids' => true]));
         if ($request->has('amenity_ids')) {
@@ -153,6 +155,8 @@ class AdminHotelController extends Controller
             'cancellation_fee' => $h->cancellation_fee,
             'standard_check_in_time'  => $h->standard_check_in_time,
             'standard_check_out_time' => $h->standard_check_out_time,
+            'tax_enabled'      => (bool) $h->tax_enabled,
+            'tax_rate'         => (float) $h->tax_rate,
             'discount'         => $h->discount ? [
                 'percent'        => $h->discount->discount_percent,
                 'price_override' => $h->discount->price_override,

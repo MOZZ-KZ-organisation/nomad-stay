@@ -106,6 +106,7 @@ class AdminBookingServiceController extends Controller
             + $booking->early_check_in_amount + $booking->late_check_out_amount
             + $servicesAmount;
         $booking->saveQuietly();
+        $booking->group()->first()?->syncPaidFlags();
     }
 
     protected function format(BookingService $i): array

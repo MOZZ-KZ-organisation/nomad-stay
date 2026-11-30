@@ -41,6 +41,8 @@ class Booking extends Model
         'early_check_in_amount',
         'late_check_out_amount',
         'services_amount',
+        'group_id',
+        'residents',
     ];
 
     protected $casts = [
@@ -67,6 +69,40 @@ class Booking extends Model
     public function user()
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function group()
+    {
+        return $this->belongsTo(BookingGroup::class, 'group_id');
+    }
+
+    /** Оплачивается общим счётом группы (свои платежи брони не используются). */
+    public function usesGroupAccount(): bool
+    {
+        return $this->group_id && $this->group?->isSharedAccount();
+    }
+
+    /** Всё нужное для оплаты и числа броней группы — без N+1 в списке и календаре. */
+    public function scopeWithGroupSummary($query)
+    {
+        return $query->with([
+            'group.bookings:id,group_id,total_price,status',
+            'group.payments',
+        ]);
+    }
+
+    /** @return array<int,int> room_id => сколько мест занято активными бронями на даты */
+    public static function occupiedCounts(array $roomIds, string $start, string $end): array
+    {
+        return self::query()
+            ->whereIn('room_id', $roomIds)
+            ->whereIn('status', ['booked', 'checked_in'])
+            ->overlapping($start, $end)
+            ->selectRaw('room_id, COUNT(*) as cnt')
+            ->groupBy('room_id')
+            ->pluck('cnt', 'room_id')
+            ->map(fn ($c) => (int) $c)
+            ->all();
     }
 
     public function hotel()
@@ -125,6 +161,11 @@ class Booking extends Model
      */
     public function getPaidAmountAttribute(): float
     {
+        // Общий счёт группы: доля брони в оплате группы.
+        if ($this->usesGroupAccount()) {
+            return $this->group->shareFor($this->id);
+        }
+
         // Список/календарь: сумма уже подгружена одним подзапросом (см. scopeWithPaidSum) — без N+1.
         if (array_key_exists('paid_sum', $this->attributes)) {
             return (float) $this->attributes['paid_sum'];
@@ -151,6 +192,11 @@ class Booking extends Model
      */
     public function getPaymentStatusAttribute(): string
     {
+        // Общий счёт группы: статус оплаты берётся из группы.
+        if ($this->status !== 'cancelled' && $this->usesGroupAccount()) {
+            return $this->group->summary()['payment_status'];
+        }
+
         return PaymentStatus::resolve((float) $this->total_price, $this->paid_amount)->value;
     }
 

@@ -8,10 +8,12 @@ use App\Models\Payment;
 use App\Models\Room;
 use App\Models\RoomPeriod;
 use App\Services\BookingPriceCalculator;
+use App\Services\RoomAvailability;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class AdminBookingController extends Controller
 {
@@ -23,7 +25,7 @@ class AdminBookingController extends Controller
             'user:id,name,email,phone',
             'services.service:id,title,unit',
             'payments.user:id,name',
-        ])->findOrFail($id);
+        ])->withGroupSummary()->findOrFail($id);
         $this->authorizeHotel($request->user(), $booking->hotel_id);
         return response()->json(['data' => $this->formatBooking($booking, true)]);
     }
@@ -69,6 +71,9 @@ class AdminBookingController extends Controller
         $data['email'] = $this->blankToNull($data['email'] ?? null);
         $data['phone'] = $this->blankToNull($data['phone'] ?? null);
 
+        // Колонка bookings.country не nullable, а поле необязательное
+        $data['country'] = $data['country'] ?? '';
+
         // Если выбран существующий гость — подтягиваем его данные
         if (!empty($data['user_id'])) {
             $guest = \App\Models\User::findOrFail($data['user_id']);
@@ -84,14 +89,9 @@ class AdminBookingController extends Controller
         if ($user->isHotelManager()) {
             $this->authorizeHotel($user, $room->hotel_id);
         }
-        // Проверка доступности
-        $bookedCount = Booking::where('room_id', $room->id)
-            ->whereIn('status', ['booked', 'checked_in'])
-            ->where('end_date', '>', $data['start_date'])
-            ->where('start_date', '<', $data['end_date'])
-            ->count();
-        if ($bookedCount >= $room->stock) {
-            return response()->json(['message' => 'Номер недоступен на выбранные даты'], 422);
+        // Проверка доступности: брони и периоды уборки/ремонта
+        if ($conflict = RoomAvailability::conflict($room, $data['start_date'], $data['end_date'])) {
+            return response()->json(['message' => RoomAvailability::message($conflict)], 422);
         }
 
         [$plannedCheckIn, $plannedCheckOut] = $calculator->plannedMoments(
@@ -155,6 +155,10 @@ class AdminBookingController extends Controller
             'start_date' => 'sometimes|date',
             'end_date'   => 'sometimes|date|after:start_date',
             'special_requests' => 'sometimes|nullable|string|max:1000',
+            'residents' => 'sometimes|nullable|string|max:1000',
+            // ФИО — только для гостя, введённого вручную (проверка ниже)
+            'first_name' => 'sometimes|required|string|max:100',
+            'last_name'  => 'sometimes|required|string|max:100',
             // --- новое ---
             'planned_check_in_time'  => 'nullable|date_format:H:i',
             'planned_check_out_time' => 'nullable|date_format:H:i',
@@ -170,6 +174,14 @@ class AdminBookingController extends Controller
             ],
         ]);
 
+        if ($booking->user_id && $request->hasAny(['first_name', 'last_name'])) {
+            throw ValidationException::withMessages([
+                $request->has('first_name') ? 'first_name' : 'last_name' => [
+                    'Данные зарегистрированного гостя меняются в его профиле',
+                ],
+            ]);
+        }
+
         foreach (['email', 'phone'] as $field) {
             if (array_key_exists($field, $data)) {
                 $data[$field] = $this->blankToNull($data[$field]);
@@ -179,6 +191,24 @@ class AdminBookingController extends Controller
         $recalcDates = $request->hasAny(['start_date', 'end_date', 'planned_check_in_time', 'planned_check_out_time']);
 
         $booking->fill($data);
+
+        // Занятость проверяем при смене дат и при возврате брони в активный статус.
+        $active = ['booked', 'checked_in'];
+        $datesChanged = $booking->isDirty(['start_date', 'end_date']);
+        if ($datesChanged && $booking->end_date->lte($booking->start_date)) {
+            throw ValidationException::withMessages([
+                'end_date' => ['Дата выезда должна быть позже даты заезда'],
+            ]);
+        }
+        if (
+            in_array($booking->status, $active, true)
+            && ($datesChanged || !in_array($booking->getRawOriginal('status'), $active, true))
+        ) {
+            $conflict = RoomAvailability::conflict($booking->room, $booking->start_date, $booking->end_date, $booking);
+            if ($conflict) {
+                return response()->json(['message' => RoomAvailability::message($conflict)], 422);
+            }
+        }
 
         if ($recalcDates) {
             [$plannedCheckIn, $plannedCheckOut] = $calculator->plannedMoments(
@@ -202,7 +232,19 @@ class AdminBookingController extends Controller
             $calculator->applyToBooking($booking, $breakdown, $plannedCheckIn, $plannedCheckOut);
         }
 
-        $booking->save();
+        DB::transaction(function () use ($booking) {
+            $renamed = $booking->isDirty(['first_name', 'last_name']);
+            $booking->save();
+
+            // ФИО плательщика одно на группу — меняем у группы и всех её броней.
+            if ($renamed && $booking->group_id) {
+                $name = $booking->only(['first_name', 'last_name']);
+                $booking->group()->update($name);
+                Booking::where('group_id', $booking->group_id)->whereNull('user_id')->update($name);
+            }
+        });
+        // Итог брони мог измениться или бронь отменили — обновляем флаги общего счёта.
+        $booking->group()->first()?->syncPaidFlags();
 
         return response()->json([
             'message' => 'Бронирование обновлено',
@@ -240,12 +282,7 @@ class AdminBookingController extends Controller
             $this->authorizeHotel($request->user(), $booking->hotel_id);
         }
 
-        $bookedCount = Booking::where('room_id', $room->id)
-            ->whereIn('status', ['booked', 'checked_in'])
-            ->where('end_date', '>', $data['start_date'])
-            ->where('start_date', '<', $data['end_date'])
-            ->when($booking, fn ($q) => $q->where('id', '!=', $booking->id))
-            ->count();
+        $available = RoomAvailability::conflict($room, $data['start_date'], $data['end_date'], $booking) === null;
 
         [$plannedCheckIn, $plannedCheckOut] = $calculator->plannedMoments(
             $room,
@@ -266,7 +303,7 @@ class AdminBookingController extends Controller
         );
 
         return response()->json(array_merge(
-            ['available' => $bookedCount < $room->stock],
+            ['available' => $available],
             $calculator->previewPayload($room, $breakdown),
             [
                 'planned_check_in_at'  => $plannedCheckIn->format('Y-m-d H:i'),
@@ -286,6 +323,7 @@ class AdminBookingController extends Controller
  
         $query = Booking::with(['hotel:id,title', 'room:id,title'])
             ->withPaidSum()
+            ->withGroupSummary()
             ->latest();
  
         if ($isManager) {
@@ -339,7 +377,7 @@ class AdminBookingController extends Controller
         $isManager = $user->isHotelManager();
         $start = Carbon::parse($request->get('start', Carbon::today()))->startOfDay();
         $end   = Carbon::parse($request->get('end', $start->copy()->addDays(30)))->endOfDay();
-        $roomsQuery = Room::with('hotel:id,title');
+        $roomsQuery = Room::with(['hotel:id,title', 'category:id,title,sort']);
         if ($isManager) {
             $roomsQuery->where('hotel_id', $user->managedHotel?->id);
         } elseif ($request->filled('hotel_id')) {
@@ -348,7 +386,16 @@ class AdminBookingController extends Controller
         if ($request->filled('room_type')) {
             $roomsQuery->where('title', 'like', '%' . $request->room_type . '%');
         }
-        $rooms = $roomsQuery->get();
+        if ($request->filled('category_id')) {
+            $roomsQuery->inCategory($request->category_id);
+        }
+        // Порядок: отель → категория (sort, название) → номер; без категории — в конце.
+        $rooms = $roomsQuery->get()->sort(fn (Room $a, Room $b) =>
+            [$a->hotel_id, $a->category ? 0 : 1, $a->category?->sort] <=> [$b->hotel_id, $b->category ? 0 : 1, $b->category?->sort]
+            ?: strnatcasecmp($a->category?->title ?? '', $b->category?->title ?? '')
+            ?: $a->category_id <=> $b->category_id
+            ?: strnatcasecmp($a->title, $b->title)
+        )->values();
         $bookings = Booking::whereIn('room_id', $rooms->pluck('id'))
             ->where('end_date', '>=', $start)
             ->where('start_date', '<=', $end)
@@ -356,6 +403,7 @@ class AdminBookingController extends Controller
             ->when($request->filled('source'), fn($q) => $q->where('source', $request->source))
             ->when($request->filled('is_paid'), fn($q) => $q->where('is_paid', (bool) $request->is_paid))
             ->withPaidSum()
+            ->withGroupSummary()
             ->get();
         $periods = RoomPeriod::whereIn('room_id', $rooms->pluck('id'))
             ->where('end_date', '>=', $start)
@@ -365,6 +413,8 @@ class AdminBookingController extends Controller
             'rooms' => $rooms->map(fn($room) => [
                 'id'       => $room->id,
                 'title'    => $room->title,
+                'category_id'    => $room->category_id,
+                'category_title' => $room->category?->title,
                 'hotel_id' => $room->hotel_id,
                 'hotel'    => $room->hotel?->title,
                 'stock'    => $room->stock,
@@ -385,6 +435,9 @@ class AdminBookingController extends Controller
                 'color'          => $b->color,
                 'source'         => $b->source,
                 'guests'         => $b->guests,
+                'group_id'             => $b->group_id,
+                'group_name'           => $b->group?->name,
+                'group_bookings_count' => $b->group?->activeBookings()->count(),
                 'arrival_time'   => $b->arrival_time?->format('H:i'),
                 'special_requests' => $b->special_requests,
             ]),
@@ -416,6 +469,14 @@ class AdminBookingController extends Controller
             'nights'         => $b->start_date && $b->end_date
                 ? $b->start_date->diffInDays($b->end_date) : null,
             'guests'         => $b->guests,
+            'residents'      => $b->residents,
+            'group_id'       => $b->group_id,
+            'group'          => $b->group ? [
+                'id'             => $b->group->id,
+                'name'           => $b->group->name,
+                'payment_mode'   => $b->group->payment_mode,
+                'bookings_count' => $b->group->activeBookings()->count(),
+            ] : null,
             'price_for_period' => $b->price_for_period,
             'tax'            => $b->tax,
             // --- новое: расшифровка суммы ---
@@ -444,6 +505,10 @@ class AdminBookingController extends Controller
             'created_at' => $b->created_at?->format('d.m.Y H:i'),
         ];
         if ($full) {
+            // Счёт группы (итог, оплачено, остаток) — для блока «Группа» в карточке
+            if ($b->group) {
+                $data['group'] += $b->group->summary();
+            }
             // Посуточная расшифровка проживания: по какой цене и тарифу посчитана каждая ночь
             $data['price_breakdown'] = $b->priceBreakdownLines();
             $data['user'] = $b->user ? [

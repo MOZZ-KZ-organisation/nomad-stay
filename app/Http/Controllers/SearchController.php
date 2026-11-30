@@ -86,6 +86,15 @@ class SearchController extends Controller
                             AND bookings.start_date < ?
                         ) < rooms.stock
                     ", [$start, $end]);
+                    // Номера на уборке/ремонте в эти даты не считаются свободными
+                    $roomQuery->whereNotExists(function ($period) use ($start, $end) {
+                        $period->select(DB::raw(1))
+                            ->from('room_periods')
+                            ->whereColumn('room_periods.room_id', 'rooms.id')
+                            ->whereIn('room_periods.status', ['cleaning', 'maintenance'])
+                            ->where('room_periods.start_date', '<', $end->toDateString())
+                            ->where('room_periods.end_date', '>=', $start->toDateString());
+                    });
                 });
         });
         $hotels = $q

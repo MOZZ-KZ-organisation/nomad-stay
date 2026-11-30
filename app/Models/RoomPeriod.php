@@ -20,6 +20,17 @@ class RoomPeriod extends Model
         'end_date'   => 'date',
     ];
 
+    /**
+     * Периоды уборки/ремонта, закрывающие хотя бы одну ночь из [$start, $end).
+     * Даты периода включительно; период, начинающийся в день выезда, не мешает.
+     */
+    public function scopeBlocking($query, string $start, string $end)
+    {
+        return $query->whereIn('status', ['cleaning', 'maintenance'])
+            ->where('start_date', '<', $end)
+            ->where('end_date', '>=', $start);
+    }
+
     // Цвета для календаря — аналогично броням
     public function getColorAttribute(): string
     {

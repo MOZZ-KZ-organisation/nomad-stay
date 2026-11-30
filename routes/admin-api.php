@@ -18,6 +18,8 @@ use App\Http\Controllers\Admin\AdminPeriodRateController;
 use App\Http\Controllers\Admin\AdminServiceController;
 use App\Http\Controllers\Admin\AdminBookingServiceController;
 use App\Http\Controllers\Admin\AdminPaymentController;
+use App\Http\Controllers\Admin\AdminRoomCategoryController;
+use App\Http\Controllers\Admin\AdminBookingGroupController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/enums', [AdminEnumController::class, 'index']);
@@ -70,12 +72,34 @@ Route::middleware(['auth:sanctum', 'admin'])->group(function () {
     Route::post('/bookings/{id}/payments', [AdminPaymentController::class, 'store']);
     Route::patch('/bookings/{bookingId}/payments/{id}', [AdminPaymentController::class, 'update']);
 
+    // Групповые брони
+    Route::post('/booking-groups/price-preview', [AdminBookingGroupController::class, 'pricePreview']);
+    Route::post('/booking-groups', [AdminBookingGroupController::class, 'store']);
+    Route::get('/booking-groups/{id}', [AdminBookingGroupController::class, 'show']);
+    Route::patch('/booking-groups/{id}', [AdminBookingGroupController::class, 'update']);
+    Route::post('/booking-groups/{id}/cancel', [AdminBookingGroupController::class, 'cancel']);
+    Route::post('/booking-groups/{id}/check-in', [AdminBookingGroupController::class, 'checkIn']);
+    Route::post('/booking-groups/{id}/check-out', [AdminBookingGroupController::class, 'checkOut']);
+    Route::get('/booking-groups/{id}/payments', [AdminBookingGroupController::class, 'payments']);
+    Route::post('/booking-groups/{id}/payments', [AdminBookingGroupController::class, 'storePayment']);
+    Route::patch('/booking-groups/{id}/payments/{paymentId}', [AdminBookingGroupController::class, 'updatePayment']);
+
     Route::get('/my-hotel', [AdminHotelController::class, 'show']);
     Route::patch('/my-hotel', [AdminHotelController::class, 'update']);
     Route::post('/my-hotel/images', [AdminHotelController::class, 'uploadImages']);
     Route::delete('/my-hotel/images/{imageId}', [AdminHotelController::class, 'deleteImage']);
     Route::patch('/my-hotel/nearby', [AdminHotelController::class, 'updateNearby']);
     Route::patch('/my-hotel/discount', [AdminHotelController::class, 'updateDiscount']);
+    // Категории номеров
+    Route::get('/room-categories', [AdminRoomCategoryController::class, 'index']);
+    Route::post('/room-categories', [AdminRoomCategoryController::class, 'store']);
+    Route::patch('/room-categories/{id}', [AdminRoomCategoryController::class, 'update']);
+    Route::delete('/room-categories/{id}', [AdminRoomCategoryController::class, 'destroy']);
+    Route::post('/room-categories/{id}/rooms', [AdminRoomCategoryController::class, 'attachRooms']);
+    Route::delete('/room-categories/{id}/rooms/{roomId}', [AdminRoomCategoryController::class, 'detachRoom']);
+
+    // Должен идти до apiResource('/rooms'), иначе 'available' попадёт в /rooms/{room}
+    Route::get('/rooms/available', [AdminRoomController::class, 'available']);
     Route::apiResource('/rooms', AdminRoomController::class);
     Route::post('/rooms/{id}/images', [AdminRoomController::class, 'uploadImages']);
     Route::delete('/rooms/{roomId}/images/{imageId}', [AdminRoomController::class, 'deleteImage']);
